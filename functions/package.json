@@ -1,0 +1,16 @@
+{
+  "name": "friendly-functions",
+  "description": "Cloud Functions for FRIENDLY confidential FCM push notifications",
+  "engines": {
+    "node": "22"
+  },
+  "main": "index.js",
+  "scripts": {
+    "lint": "node --check index.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.6.0",
+    "firebase-functions": "^6.6.0"
+  },
+  "private": true
+}

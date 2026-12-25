@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "95641558347",
+    "project_id": "friendly-dca5f",
+    "storage_bucket": "friendly-dca5f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:95641558347:android:03b4f27ec9b37e9e571cce",
+        "android_client_info": {
+          "package_name": "com.friendly.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBJJ1SoKZO73HphbY6SI4H-QDeZ882OBnY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

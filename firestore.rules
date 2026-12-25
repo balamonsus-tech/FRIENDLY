@@ -1,0 +1,427 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (FRIENDLY - Confidential Group Lending)
+// ===============================================================
+//
+// Collection: users/{uid}
+//   - uid: string (required, equals doc id)
+//   - displayName: string (required, 1..100 chars)
+//   - phoneNumber: string (required, 0..40 chars)
+//   - email: string (required, 0..120 chars)
+//   - updatedAtMillis: int/number (required, > 0)
+//
+// Subcollection: users/{uid}/devices/{deviceId}
+//   - token: string (required, 1..4096 chars) — FCM registration token (private to owner)
+//   - platform: string (required, "android")
+//   - updatedAtMillis: int/number (required, > 0)
+//
+// Subcollection: users/{uid}/notifications/{notificationId}
+//   - id: string (required, equals doc id)
+//   - recipientId: string (required, equals parent uid)
+//   - senderId: string (required, equals request.auth.uid on create)
+//   - groupId: string (required, 1..80 chars)
+//   - requestId: string | null (optional)
+//   - transactionId: string | null (optional)
+//   - kind: string (required, enum NotificationKind)
+//   - title: string (required, 1..160 chars)
+//   - body: string (required, 1..600 chars)
+//   - isRead: bool (required)
+//   - createdAtMillis: int/number (required, > 0)
+//
+// Collection: groupInvites/{inviteCode}
+//   - groupId: string (required, 1..80 chars)
+//   - inviteCode: string (required, equals doc id, 4..20 chars)
+//   - groupName: string (required, 1..120 chars)
+//   - createdByUserId: string (required, equals request.auth.uid)
+//   - createdAtMillis: int/number (required, > 0)
+//   Note: Direct `get` only for authenticated users (no `list` allowed).
+//
+// Collection: groups/{groupId}
+//   - id: string (required, equals doc id)
+//   - name: string (required, 1..120 chars)
+//   - description: string (required, 0..500 chars)
+//   - inviteCode: string (required, 4..20 chars)
+//   - memberIds: list<string> (required, 1..200 entries)
+//   - memberProfiles: map<string, map> (required, <= 200 entries)
+//   - createdByUserId: string (required, immutable)
+//   - createdAtMillis: int/number (required, immutable, > 0)
+//
+// Subcollection: groups/{groupId}/requests/{requestId}
+//   - id, groupId, requestorId (no requestor name/phone/email stored!)
+//   - amount: number (> 0 && <= 100000000)
+//   - currency: string (3..5 chars)
+//   - dateNeededMillis, dateReturnMillis (dateReturnMillis >= dateNeededMillis)
+//   - type: EMERGENCY | URGENT | ORDINARY
+//   - note: string (0..1000 chars)
+//   - createdAtMillis: number (> 0)
+//
+// Subcollection: groups/{groupId}/offers/{offerId}
+//   - id, requestId, groupId, lenderId, lenderName, lenderPhone, lenderEmail
+//   - amount, currency, dateCanLendMillis, datePaybackNeededMillis, note, createdAtMillis
+//
+// Subcollection: groups/{groupId}/transactions/{transactionId}
+//   - id, requestId, offerId, groupId, lenderId, lenderName (no requestor name/phone/email!)
+//   - amount, currency, dateGivenMillis, expectedReturnDateMillis, note
+//   - status: ACTIVE_LOAN | REPAID_PENDING_CLOSURE | CLOSED
+//   - repaidDateMillis: number | null
+//   - repaidNote: string (0..1000 chars)
+//   - createdAtMillis: number (> 0)
+//   - closedAtMillis: number | null
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isGroupMember(groupId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/groups/$(groupId))
+        && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+    }
+
+    function isGroupMemberAfter(groupId) {
+      return isAuthenticated()
+        && existsAfter(/databases/$(database)/documents/groups/$(groupId))
+        && request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isPositiveMillis(val) {
+      return val is number && val > 0;
+    }
+
+    function isValidAmount(val) {
+      return val is number && val > 0 && val <= 100000000;
+    }
+
+    function isValidCurrency(val) {
+      return val in ['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD', 'JPY', 'SGD'];
+    }
+
+    function isValidRequestType(val) {
+      return val in ['EMERGENCY', 'URGENT', 'ORDINARY'];
+    }
+
+    function isValidTxStatus(val) {
+      return val in ['ACTIVE_LOAN', 'REPAID_PENDING_CLOSURE', 'CLOSED'];
+    }
+
+    function isValidNotificationKind(val) {
+      return val in [
+        'NEW_REQUEST',
+        'OFFER_RECEIVED',
+        'TRANSACTION_RECORDED',
+        'REPAYMENT_REGISTERED',
+        'TRANSACTION_CLOSED',
+        'GROUP_JOINED'
+      ];
+    }
+
+    function isValidUser(d, uid) {
+      return d.keys().hasOnly(['uid', 'displayName', 'phoneNumber', 'email', 'updatedAtMillis'])
+        && d.keys().hasAll(['uid', 'displayName', 'phoneNumber', 'email', 'updatedAtMillis'])
+        && d.uid == uid
+        && isValidString(d.displayName, 1, 100)
+        && isValidString(d.phoneNumber, 0, 40)
+        && isValidString(d.email, 0, 120)
+        && isPositiveMillis(d.updatedAtMillis);
+    }
+
+    function isValidDevice(d) {
+      return d.keys().hasOnly(['token', 'platform', 'updatedAtMillis'])
+        && d.keys().hasAll(['token', 'platform', 'updatedAtMillis'])
+        && isValidString(d.token, 1, 4096)
+        && d.platform == 'android'
+        && isPositiveMillis(d.updatedAtMillis);
+    }
+
+    function isValidNotification(d, notificationId) {
+      return d.keys().hasOnly([
+          'id', 'recipientId', 'senderId', 'groupId', 'requestId',
+          'transactionId', 'kind', 'title', 'body', 'isRead', 'createdAtMillis'
+        ])
+        && d.keys().hasAll([
+          'id', 'recipientId', 'senderId', 'groupId', 'requestId',
+          'transactionId', 'kind', 'title', 'body', 'isRead', 'createdAtMillis'
+        ])
+        && d.id == notificationId
+        && isValidString(d.recipientId, 1, 128)
+        && isValidString(d.senderId, 1, 128)
+        && isValidString(d.groupId, 1, 80)
+        && isValidNullableString(d.requestId, 80)
+        && isValidNullableString(d.transactionId, 80)
+        && isValidNotificationKind(d.kind)
+        && isValidString(d.title, 1, 160)
+        && isValidString(d.body, 1, 600)
+        && d.isRead is bool
+        && isPositiveMillis(d.createdAtMillis);
+    }
+
+    function isValidInvite(d, inviteCode) {
+      return d.keys().hasOnly(['groupId', 'inviteCode', 'groupName', 'createdByUserId', 'createdAtMillis'])
+        && d.keys().hasAll(['groupId', 'inviteCode', 'groupName', 'createdByUserId', 'createdAtMillis'])
+        && isValidString(d.groupId, 1, 80)
+        && d.inviteCode == inviteCode
+        && isValidString(d.inviteCode, 4, 20)
+        && isValidString(d.groupName, 1, 120)
+        && isValidString(d.createdByUserId, 1, 128)
+        && isPositiveMillis(d.createdAtMillis);
+    }
+
+    function isValidGroup(d, groupId) {
+      return d.keys().hasOnly([
+          'id', 'name', 'description', 'inviteCode', 'memberIds',
+          'memberProfiles', 'createdByUserId', 'createdAtMillis'
+        ])
+        && d.keys().hasAll([
+          'id', 'name', 'description', 'inviteCode', 'memberIds',
+          'memberProfiles', 'createdByUserId', 'createdAtMillis'
+        ])
+        && d.id == groupId
+        && isValidString(d.name, 1, 120)
+        && isValidString(d.description, 0, 500)
+        && isValidString(d.inviteCode, 4, 20)
+        && d.memberIds is list
+        && d.memberIds.size() >= 1
+        && d.memberIds.size() <= 200
+        && d.memberProfiles is map
+        && d.memberProfiles.size() <= 200
+        && isValidString(d.createdByUserId, 1, 128)
+        && isPositiveMillis(d.createdAtMillis);
+    }
+
+    function isValidMoneyRequest(d, groupId, requestId) {
+      return d.keys().hasOnly([
+          'id', 'groupId', 'requestorId', 'amount', 'currency',
+          'dateNeededMillis', 'dateReturnMillis', 'type', 'note', 'createdAtMillis'
+        ])
+        && d.keys().hasAll([
+          'id', 'groupId', 'requestorId', 'amount', 'currency',
+          'dateNeededMillis', 'dateReturnMillis', 'type', 'note', 'createdAtMillis'
+        ])
+        && d.id == requestId
+        && d.groupId == groupId
+        && isValidString(d.requestorId, 1, 128)
+        && isValidAmount(d.amount)
+        && isValidCurrency(d.currency)
+        && isPositiveMillis(d.dateNeededMillis)
+        && isPositiveMillis(d.dateReturnMillis)
+        && d.dateReturnMillis >= d.dateNeededMillis
+        && isValidRequestType(d.type)
+        && isValidString(d.note, 0, 1000)
+        && isPositiveMillis(d.createdAtMillis);
+    }
+
+    function isValidOffer(d, groupId, offerId) {
+      return d.keys().hasOnly([
+          'id', 'requestId', 'groupId', 'lenderId', 'lenderName', 'lenderPhone',
+          'lenderEmail', 'amount', 'currency', 'dateCanLendMillis',
+          'datePaybackNeededMillis', 'note', 'createdAtMillis'
+        ])
+        && d.keys().hasAll([
+          'id', 'requestId', 'groupId', 'lenderId', 'lenderName', 'lenderPhone',
+          'lenderEmail', 'amount', 'currency', 'dateCanLendMillis',
+          'datePaybackNeededMillis', 'note', 'createdAtMillis'
+        ])
+        && d.id == offerId
+        && isValidString(d.requestId, 1, 80)
+        && d.groupId == groupId
+        && isValidString(d.lenderId, 1, 128)
+        && isValidString(d.lenderName, 1, 100)
+        && isValidString(d.lenderPhone, 0, 40)
+        && isValidString(d.lenderEmail, 0, 120)
+        && isValidAmount(d.amount)
+        && isValidCurrency(d.currency)
+        && isPositiveMillis(d.dateCanLendMillis)
+        && isPositiveMillis(d.datePaybackNeededMillis)
+        && isValidString(d.note, 0, 1000)
+        && isPositiveMillis(d.createdAtMillis);
+    }
+
+    function isValidTransaction(d, groupId, transactionId) {
+      return d.keys().hasOnly([
+          'id', 'requestId', 'offerId', 'groupId', 'lenderId', 'lenderName',
+          'amount', 'currency', 'dateGivenMillis', 'expectedReturnDateMillis',
+          'note', 'status', 'repaidDateMillis', 'repaidNote', 'createdAtMillis', 'closedAtMillis'
+        ])
+        && d.keys().hasAll([
+          'id', 'requestId', 'offerId', 'groupId', 'lenderId', 'lenderName',
+          'amount', 'currency', 'dateGivenMillis', 'expectedReturnDateMillis',
+          'note', 'status', 'repaidDateMillis', 'repaidNote', 'createdAtMillis', 'closedAtMillis'
+        ])
+        && d.id == transactionId
+        && isValidString(d.requestId, 1, 80)
+        && isValidString(d.offerId, 1, 80)
+        && d.groupId == groupId
+        && isValidString(d.lenderId, 1, 128)
+        && isValidString(d.lenderName, 1, 100)
+        && isValidAmount(d.amount)
+        && isValidCurrency(d.currency)
+        && isPositiveMillis(d.dateGivenMillis)
+        && isPositiveMillis(d.expectedReturnDateMillis)
+        && isValidString(d.note, 0, 1000)
+        && isValidTxStatus(d.status)
+        && (d.repaidDateMillis == null || isPositiveMillis(d.repaidDateMillis))
+        && isValidString(d.repaidNote, 0, 1000)
+        && isPositiveMillis(d.createdAtMillis)
+        && (d.closedAtMillis == null || isPositiveMillis(d.closedAtMillis));
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidUser(request.resource.data, uid);
+      allow delete: if false;
+
+      match /devices/{deviceId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && isValidDevice(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /notifications/{notificationId} {
+        allow read: if isOwner(uid);
+        allow create: if isAuthenticated()
+          && isValidNotification(request.resource.data, notificationId)
+          && request.resource.data.recipientId == uid
+          && request.resource.data.senderId == request.auth.uid
+          && isGroupMemberAfter(request.resource.data.groupId)
+          && uid in getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.memberIds;
+        allow update: if isOwner(uid)
+          && isValidNotification(request.resource.data, notificationId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    match /groupInvites/{inviteCode} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && isValidInvite(request.resource.data, inviteCode)
+        && request.resource.data.createdByUserId == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId))
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.inviteCode == inviteCode
+        && request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.memberIds;
+      allow update, delete: if false;
+    }
+
+    match /groups/{groupId} {
+      allow read: if isAuthenticated() && request.auth.uid in resource.data.memberIds;
+      allow create: if isAuthenticated()
+        && isValidGroup(request.resource.data, groupId)
+        && request.resource.data.createdByUserId == request.auth.uid
+        && request.auth.uid in request.resource.data.memberIds;
+      allow update: if isAuthenticated()
+        && isValidGroup(request.resource.data, groupId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.inviteCode == resource.data.inviteCode
+        && request.resource.data.createdByUserId == resource.data.createdByUserId
+        && request.resource.data.createdAtMillis == resource.data.createdAtMillis
+        && (
+          (
+            request.auth.uid in resource.data.memberIds
+            && request.auth.uid in request.resource.data.memberIds
+          )
+          || (
+            !(request.auth.uid in resource.data.memberIds)
+            && request.auth.uid in request.resource.data.memberIds
+            && request.resource.data.memberIds.hasAll(resource.data.memberIds)
+            && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'memberProfiles'])
+            && request.resource.data.memberProfiles.diff(resource.data.memberProfiles).affectedKeys().hasOnly([request.auth.uid])
+            && exists(/databases/$(database)/documents/groupInvites/$(resource.data.inviteCode))
+            && get(/databases/$(database)/documents/groupInvites/$(resource.data.inviteCode)).data.groupId == groupId
+          )
+        );
+      allow delete: if false;
+
+      match /requests/{requestId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isGroupMember(groupId)
+          && isValidMoneyRequest(request.resource.data, groupId, requestId)
+          && request.resource.data.requestorId == request.auth.uid;
+        allow update, delete: if false;
+      }
+
+      match /offers/{offerId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isGroupMember(groupId)
+          && isValidOffer(request.resource.data, groupId, offerId)
+          && request.resource.data.lenderId == request.auth.uid
+          && exists(/databases/$(database)/documents/groups/$(groupId)/requests/$(request.resource.data.requestId))
+          && get(/databases/$(database)/documents/groups/$(groupId)/requests/$(request.resource.data.requestId)).data.requestorId != request.auth.uid;
+        allow update, delete: if false;
+      }
+
+      match /transactions/{transactionId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isGroupMember(groupId)
+          && isValidTransaction(request.resource.data, groupId, transactionId)
+          && request.resource.data.lenderId == request.auth.uid
+          && request.resource.data.status == 'ACTIVE_LOAN'
+          && request.resource.data.repaidDateMillis == null
+          && request.resource.data.closedAtMillis == null
+          && exists(/databases/$(database)/documents/groups/$(groupId)/offers/$(request.resource.data.offerId))
+          && get(/databases/$(database)/documents/groups/$(groupId)/offers/$(request.resource.data.offerId)).data.lenderId == request.auth.uid;
+        allow update: if isGroupMember(groupId)
+          && isValidTransaction(request.resource.data, groupId, transactionId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.requestId == resource.data.requestId
+          && request.resource.data.offerId == resource.data.offerId
+          && request.resource.data.groupId == resource.data.groupId
+          && request.resource.data.lenderId == resource.data.lenderId
+          && request.resource.data.lenderName == resource.data.lenderName
+          && request.resource.data.amount == resource.data.amount
+          && request.resource.data.currency == resource.data.currency
+          && request.resource.data.dateGivenMillis == resource.data.dateGivenMillis
+          && request.resource.data.expectedReturnDateMillis == resource.data.expectedReturnDateMillis
+          && request.resource.data.note == resource.data.note
+          && request.resource.data.createdAtMillis == resource.data.createdAtMillis
+          && (
+            (
+              resource.data.status == 'ACTIVE_LOAN'
+              && request.resource.data.status == 'REPAID_PENDING_CLOSURE'
+              && request.resource.data.closedAtMillis == null
+              && exists(/databases/$(database)/documents/groups/$(groupId)/requests/$(resource.data.requestId))
+              && get(/databases/$(database)/documents/groups/$(groupId)/requests/$(resource.data.requestId)).data.requestorId == request.auth.uid
+            )
+            || (
+              resource.data.status == 'REPAID_PENDING_CLOSURE'
+              && request.resource.data.status == 'CLOSED'
+              && request.resource.data.closedAtMillis != null
+              && resource.data.lenderId == request.auth.uid
+            )
+            || (
+              resource.data.status == 'REPAID_PENDING_CLOSURE'
+              && request.resource.data.status == 'ACTIVE_LOAN'
+              && request.resource.data.repaidDateMillis == null
+              && request.resource.data.repaidNote == ''
+              && request.resource.data.closedAtMillis == null
+              && resource.data.lenderId == request.auth.uid
+            )
+          );
+        allow delete: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

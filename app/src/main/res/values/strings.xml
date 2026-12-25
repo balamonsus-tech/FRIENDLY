@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">FRIENDLY</string>
+    <string name="notification_channel_name">Group Requests &amp; Updates</string>
+    <string name="notification_channel_desc">Confidential money requests, lender responses, transaction logs, and repayment closures.</string>
+</resources>
