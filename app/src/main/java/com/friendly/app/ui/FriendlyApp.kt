@@ -92,6 +92,7 @@ fun FriendlyApp(vm: FriendlyViewModel = viewModel()) {
     val syncStatus by vm.syncStatus.collectAsStateWithLifecycle()
     val deviceContacts by vm.deviceContacts.collectAsStateWithLifecycle()
     val loadingDeviceContacts by vm.loadingDeviceContacts.collectAsStateWithLifecycle()
+    val deletingRequestId by vm.deletingRequestId.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(BottomTab.GROUPS) }
     var activeGroupId by remember { mutableStateOf<String?>(null) }
@@ -185,6 +186,9 @@ fun FriendlyApp(vm: FriendlyViewModel = viewModel()) {
 
     val activeGroup = state.groups.firstOrNull { it.id == activeGroupId }
     val activeRequest = state.requests.firstOrNull { it.id == activeRequestId }
+    LaunchedEffect(activeRequestId, activeRequest == null) {
+        if (activeRequest == null) activeRequestId = null
+    }
     val isInDetail = activeRequest != null || activeGroup != null
     val unreadCount = state.unreadNotificationCount()
 
@@ -327,6 +331,8 @@ fun FriendlyApp(vm: FriendlyViewModel = viewModel()) {
                     },
                     onCloseTransaction = { txId -> vm.closeTransaction(txId) },
                     onReopenTransaction = { txId -> vm.reopenTransaction(txId) },
+                    onDeleteRequest = { vm.deleteRequest(activeRequest.id) },
+                    isDeletingRequest = deletingRequestId == activeRequest.id,
                     onExternalLaunchError = { msg ->
                         scope.launch { snackbarHostState.showSnackbar(msg) }
                     },
@@ -363,6 +369,9 @@ fun FriendlyApp(vm: FriendlyViewModel = viewModel()) {
                     onOpenRequest = { reqId ->
                         activeGroupId = state.requests.firstOrNull { it.id == reqId }?.groupId
                         activeRequestId = reqId
+                    },
+                    onExternalLaunchError = { msg ->
+                        scope.launch { snackbarHostState.showSnackbar(msg) }
                     },
                     modifier = contentMod
                 )

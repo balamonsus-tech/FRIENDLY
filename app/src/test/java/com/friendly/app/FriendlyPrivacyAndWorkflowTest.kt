@@ -1,6 +1,7 @@
 package com.friendly.app
 
 import com.friendly.app.data.FriendlyRepository
+import com.friendly.app.data.deleteRequest
 import com.friendly.app.model.FriendlyContact
 import com.friendly.app.model.FriendlyState
 import com.friendly.app.model.NotificationKind
@@ -93,6 +94,20 @@ class FriendlyPrivacyAndWorkflowTest {
         assertEquals(FriendlyState.DEFAULT_SELF_ID, offerRes.dispatchedNotifications.single().recipientId)
         assertTrue(offerRes.dispatchedNotifications.single().title.contains("Maya Patel"))
 
+        // A response does not lock the request; only the requestor can delete it.
+        assertNotNull(FriendlyRepository.deleteRequest(state, req.id).error)
+        val ownerWithOffer = state.copy(currentUserId = FriendlyState.DEFAULT_SELF_ID)
+        val deleted = FriendlyRepository.deleteRequest(ownerWithOffer, req.id)
+        assertNull(deleted.error)
+        assertTrue(deleted.state.requests.none { it.id == req.id })
+        assertTrue(deleted.state.offers.none { it.requestId == req.id })
+        assertTrue(deleted.state.notifications.none { it.requestId == req.id })
+        val cloudMarkerOnly = ownerWithOffer.copy(
+            requests = listOf(req.copy(hasRecordedTransaction = true))
+        )
+        val restoredMarker = FriendlyRepository.deserialize(FriendlyRepository.serialize(cloudMarkerOnly))
+        assertNotNull(FriendlyRepository.deleteRequest(restoredMarker, req.id).error)
+
         // 8. Maya records the transaction — NO requestor name stored on transaction
         val txRes = FriendlyRepository.recordTransaction(
             state = state,
@@ -121,6 +136,7 @@ class FriendlyPrivacyAndWorkflowTest {
 
         // 9a. Requestor (Jordan) registers paid back -> lender gets ANONYMOUS notification
         state = state.copy(currentUserId = FriendlyState.DEFAULT_SELF_ID)
+        assertNotNull(FriendlyRepository.deleteRequest(state, req.id).error)
         val repayRes = FriendlyRepository.registerPaidBack(
             state = state,
             transactionId = tx.id,
@@ -150,6 +166,9 @@ class FriendlyPrivacyAndWorkflowTest {
         state = closeRes.state
         assertEquals(TransactionStatus.CLOSED, state.transactions.first().status)
         assertNotNull(state.transactions.first().closedAtMillis)
+        assertNotNull(
+            FriendlyRepository.deleteRequest(state.copy(currentUserId = FriendlyState.DEFAULT_SELF_ID), req.id).error
+        )
 
         // Verify JSON serialization round-trip keeps all fields & privacy intact
         val json = FriendlyRepository.serialize(state)

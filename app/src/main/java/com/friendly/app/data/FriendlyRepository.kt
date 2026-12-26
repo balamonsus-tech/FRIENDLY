@@ -766,6 +766,7 @@ object FriendlyRepository {
                     put("type", r.type.name)
                     put("note", r.note)
                     put("createdAtMillis", r.createdAtMillis)
+                    put("hasRecordedTransaction", r.hasRecordedTransaction)
                 })
             }
         })
@@ -890,7 +891,8 @@ object FriendlyRepository {
                             type = runCatching { RequestType.valueOf(o.getString("type")) }
                                 .getOrDefault(RequestType.ORDINARY),
                             note = o.optString("note", ""),
-                            createdAtMillis = o.optLong("createdAtMillis", 0L)
+                            createdAtMillis = o.optLong("createdAtMillis", 0L),
+                            hasRecordedTransaction = o.optBoolean("hasRecordedTransaction")
                         )
                     )
                 }

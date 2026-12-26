@@ -55,6 +55,7 @@ rules_version = '2';
 //   - type: EMERGENCY | URGENT | ORDINARY
 //   - note: string (0..1000 chars)
 //   - createdAtMillis: number (> 0)
+//   - recordedTransactionId: optional id of the latest atomically recorded transaction
 //
 // Subcollection: groups/{groupId}/offers/{offerId}
 //   - id, requestId, groupId, lenderId, lenderName, lenderPhone, lenderEmail
@@ -120,6 +121,25 @@ service cloud.firestore {
 
     function isValidTxStatus(val) {
       return val in ['ACTIVE_LOAN', 'REPAID_PENDING_CLOSURE', 'CLOSED'];
+    }
+
+    function loanPath(groupId, txId) {
+      return /databases/$(database)/documents/groups/$(groupId)/transactions/$(txId);
+    }
+
+    function requestPath(groupId, requestId) {
+      return /databases/$(database)/documents/groups/$(groupId)/requests/$(requestId);
+    }
+
+    function offerPath(groupId, offerId) {
+      return /databases/$(database)/documents/groups/$(groupId)/offers/$(offerId);
+    }
+
+    function recordsNewLoan(groupId, requestId, txId) {
+      return isValidString(txId, 1, 80)
+        && !exists(loanPath(groupId, txId))
+        && getAfter(loanPath(groupId, txId)).data.requestId == requestId
+        && getAfter(loanPath(groupId, txId)).data.lenderId == request.auth.uid;
     }
 
     function isValidNotificationKind(val) {
@@ -355,8 +375,13 @@ service cloud.firestore {
         allow read: if isGroupMember(groupId);
         allow create: if isGroupMember(groupId)
           && isValidMoneyRequest(request.resource.data, groupId, requestId)
-          && request.resource.data.requestorId == request.auth.uid;
-        allow update, delete: if false;
+          && request.resource.data.requestorId == request.auth.uid
+          && !exists(/databases/$(database)/documents/groups/$(groupId)/deletedRequests/$(requestId));
+        allow update: if isGroupMember(groupId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['recordedTransactionId'])
+          && recordsNewLoan(groupId, requestId, request.resource.data.recordedTransactionId);
+        // Only the callable can delete, after checking the marker and legacy ledger.
+        allow delete: if false;
       }
 
       match /offers/{offerId} {
@@ -364,8 +389,7 @@ service cloud.firestore {
         allow create: if isGroupMember(groupId)
           && isValidOffer(request.resource.data, groupId, offerId)
           && request.resource.data.lenderId == request.auth.uid
-          && exists(/databases/$(database)/documents/groups/$(groupId)/requests/$(request.resource.data.requestId))
-          && get(/databases/$(database)/documents/groups/$(groupId)/requests/$(request.resource.data.requestId)).data.requestorId != request.auth.uid;
+          && getAfter(requestPath(groupId, request.resource.data.requestId)).data.requestorId != request.auth.uid;
         allow update, delete: if false;
       }
 
@@ -377,8 +401,10 @@ service cloud.firestore {
           && request.resource.data.status == 'ACTIVE_LOAN'
           && request.resource.data.repaidDateMillis == null
           && request.resource.data.closedAtMillis == null
-          && exists(/databases/$(database)/documents/groups/$(groupId)/offers/$(request.resource.data.offerId))
-          && get(/databases/$(database)/documents/groups/$(groupId)/offers/$(request.resource.data.offerId)).data.lenderId == request.auth.uid;
+          && exists(requestPath(groupId, request.resource.data.requestId))
+          && getAfter(requestPath(groupId, request.resource.data.requestId)).data.recordedTransactionId == transactionId
+          && get(offerPath(groupId, request.resource.data.offerId)).data.lenderId == request.auth.uid
+          && get(offerPath(groupId, request.resource.data.offerId)).data.requestId == request.resource.data.requestId;
         allow update: if isGroupMember(groupId)
           && isValidTransaction(request.resource.data, groupId, transactionId)
           && request.resource.data.id == resource.data.id

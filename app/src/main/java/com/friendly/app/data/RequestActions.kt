@@ -1,7 +1,11 @@
 package com.friendly.app.data
 
 import com.friendly.app.model.FriendlyState
-import com.google.firebase.firestore.FirebaseFirestore
+import com.friendly.app.model.MoneyRequest
+
+fun FriendlyState.hasRecordedTransaction(request: MoneyRequest): Boolean =
+    request.hasRecordedTransaction ||
+        transactions.any { it.groupId == request.groupId && it.requestId == request.id }
 
 /**
  * Deletes a request only while NO transaction has been recorded for it,
@@ -16,7 +20,7 @@ fun FriendlyRepository.deleteRequest(
     if (request.requestorId != state.currentUserId) {
         return FriendlyRepository.MutationResult(state, error = "Only the requestor can delete this request.")
     }
-    if (state.transactions.any { it.requestId == requestId }) {
+    if (state.hasRecordedTransaction(request)) {
         return FriendlyRepository.MutationResult(
             state,
             error = "A transaction has been recorded, so this request can no longer be deleted."
@@ -25,20 +29,9 @@ fun FriendlyRepository.deleteRequest(
     return FriendlyRepository.MutationResult(
         state = state.copy(
             requests = state.requests.filterNot { it.id == requestId },
-            offers = state.offers.filterNot { it.requestId == requestId },
-            notifications = state.notifications.filterNot { it.requestId == requestId }
+            offers = state.offers.filterNot { it.groupId == request.groupId && it.requestId == requestId },
+            notifications = state.notifications.filterNot { it.groupId == request.groupId && it.requestId == requestId }
         ),
         message = "Request deleted."
     )
-}
-
-object RequestActions {
-    fun deleteFromCloud(groupId: String, requestId: String, onDone: (String) -> Unit) {
-        FirebaseFirestore.getInstance()
-            .collection("groups").document(groupId)
-            .collection("requests").document(requestId)
-            .delete()
-            .addOnSuccessListener { onDone("Request deleted.") }
-            .addOnFailureListener { onDone("Failed to delete request: ${it.localizedMessage}") }
-    }
 }

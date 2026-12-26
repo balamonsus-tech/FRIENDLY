@@ -83,7 +83,8 @@ data class MoneyRequest(
     val dateReturnMillis: Long,
     val type: RequestType,
     val note: String = "",
-    val createdAtMillis: Long
+    val createdAtMillis: Long,
+    val hasRecordedTransaction: Boolean = false
 )
 
 /**

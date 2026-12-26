@@ -21,14 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.friendly.app.data.FriendlyRepository
+import com.friendly.app.data.hasRecordedTransaction
 import com.friendly.app.model.FriendlyState
 import com.friendly.app.model.LendOffer
 import com.friendly.app.model.LoanTransaction
@@ -62,11 +61,13 @@ import com.friendly.app.ui.components.DatePickerField
 import com.friendly.app.ui.components.EmptyStateCard
 import com.friendly.app.ui.components.FriendlyCard
 import com.friendly.app.ui.components.InfoPair
+import com.friendly.app.ui.components.LenderContactButtons
 import com.friendly.app.ui.components.PrivacyBanner
 import com.friendly.app.ui.components.RequestTypeBadge
 import com.friendly.app.ui.components.TransactionStatusBadge
 import com.friendly.app.ui.components.formatRelativeTime
 import com.friendly.app.ui.components.formatShortDate
+import com.friendly.app.ui.components.lenderPhone
 
 @Composable
 fun RequestDetailScreen(
@@ -94,19 +95,25 @@ fun RequestDetailScreen(
     ) -> Boolean,
     onCloseTransaction: (String) -> Boolean,
     onReopenTransaction: (String) -> Boolean,
+    onDeleteRequest: () -> Unit,
+    isDeletingRequest: Boolean,
     onExternalLaunchError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val group = state.groups.firstOrNull { it.id == request.groupId }
     val isRequestor = request.requestorId == state.currentUserId
-    val offers = remember(state.offers, request.id) {
-        state.offers.filter { it.requestId == request.id }.sortedByDescending { it.createdAtMillis }
+    val canDelete = isRequestor && !state.hasRecordedTransaction(request)
+    val offers = remember(state.offers, request.groupId, request.id) {
+        state.offers.filter { it.groupId == request.groupId && it.requestId == request.id }
+            .sortedByDescending { it.createdAtMillis }
     }
-    val transactionsByOffer = remember(state.transactions, request.id) {
-        state.transactions.filter { it.requestId == request.id }.associateBy { it.offerId }
+    val transactionsByOffer = remember(state.transactions, request.groupId, request.id) {
+        state.transactions.filter { it.groupId == request.groupId && it.requestId == request.id }
+            .associateBy { it.offerId }
     }
 
+    var showDeleteDialog by remember(request.groupId, request.id) { mutableStateOf(false) }
     var showRespondDialog by remember { mutableStateOf(false) }
     var offerToRecord by remember { mutableStateOf<LendOffer?>(null) }
     var txToRepay by remember { mutableStateOf<LoanTransaction?>(null) }
@@ -166,6 +173,18 @@ fun RequestDetailScreen(
                     ) {
                         InfoPair("Date Needed", formatShortDate(request.dateNeededMillis), Modifier.weight(1f))
                         InfoPair("Return Date", formatShortDate(request.dateReturnMillis), Modifier.weight(1f))
+                    }
+
+                    if (canDelete) {
+                        Spacer(Modifier.height(16.dp))
+                        OutlinedButton(
+                            onClick = { showDeleteDialog = true },
+                            enabled = !isDeletingRequest,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(if (isDeletingRequest) "Deleting…" else "Delete Request")
+                        }
                     }
 
                     if (!isRequestor) {
@@ -247,15 +266,10 @@ fun RequestDetailScreen(
                     isRequestor = isRequestor,
                     isMyOffer = isMyOffer,
                     groupName = group?.name ?: "FRIENDLY group",
-                    onCall = { launchDial(context, offer.lenderPhone, onExternalLaunchError) },
-                    onSms = {
-                        launchSms(
-                            context = context,
-                            phone = offer.lenderPhone,
-                            message = "Hi ${offer.lenderName}, thank you for responding to my FRIENDLY request (${FriendlyRepository.formatMoney(offer.amount, offer.currency)} in ${group?.name ?: "our group"}). Can we coordinate the transfer?",
-                            onError = onExternalLaunchError
-                        )
-                    },
+                    lenderPhone = if (isRequestor) {
+                        state.lenderPhone(offer.groupId, offer.lenderId, offer.lenderPhone)
+                    } else "",
+                    onExternalLaunchError = onExternalLaunchError,
                     onEmail = {
                         launchEmail(
                             context = context,
@@ -278,6 +292,31 @@ fun RequestDetailScreen(
                 )
             }
         }
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete this request?") },
+            text = {
+                Text(
+                    if (canDelete) "The request and its responses will no longer appear in this group. This cannot be undone."
+                    else "A transaction has already been recorded. This request cannot be deleted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = canDelete && !isDeletingRequest,
+                    onClick = {
+                        showDeleteDialog = false
+                        onDeleteRequest()
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showRespondDialog) {
@@ -340,8 +379,8 @@ private fun OfferAndTransactionCard(
     isRequestor: Boolean,
     isMyOffer: Boolean,
     groupName: String,
-    onCall: () -> Unit,
-    onSms: () -> Unit,
+    lenderPhone: String,
+    onExternalLaunchError: (String) -> Unit,
     onEmail: () -> Unit,
     onShare: () -> Unit,
     onRecordTransactionClick: () -> Unit,
@@ -408,30 +447,8 @@ private fun OfferAndTransactionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onCall,
-                        enabled = offer.lenderPhone.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Call", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onSms,
-                        enabled = offer.lenderPhone.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Text", style = MaterialTheme.typography.labelMedium)
-                    }
+                LenderContactButtons(lenderPhone, offer.lenderName, onExternalLaunchError)
+                Row(modifier = Modifier.fillMaxWidth()) {
                     if (offer.lenderEmail.isNotBlank()) {
                         OutlinedButton(
                             onClick = onEmail,
@@ -483,6 +500,9 @@ private fun OfferAndTransactionCard(
                             text = "Recorded Transaction · ${groupName}",
                             style = MaterialTheme.typography.labelLarge
                         )
+                        if (isRequestor) {
+                            LenderContactButtons(lenderPhone, linkedTx.lenderName, onExternalLaunchError)
+                        }
                         Text(
                             text = "Amount given: ${FriendlyRepository.formatMoney(linkedTx.amount, linkedTx.currency)}",
                             style = MaterialTheme.typography.bodySmall,
@@ -783,22 +803,6 @@ private fun RegisterPaidBackDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-private fun launchDial(context: Context, phone: String, onError: (String) -> Unit) {
-    runCatching {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(phone)}"))
-        context.startActivity(intent)
-    }.onFailure { onError("No dialer app available on this device.") }
-}
-
-private fun launchSms(context: Context, phone: String, message: String, onError: (String) -> Unit) {
-    runCatching {
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(phone)}")).apply {
-            putExtra("sms_body", message)
-        }
-        context.startActivity(intent)
-    }.onFailure { onError("No messaging app available on this device.") }
 }
 
 private fun launchEmail(context: Context, email: String, subject: String, body: String, onError: (String) -> Unit) {

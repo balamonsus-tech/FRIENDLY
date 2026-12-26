@@ -10,10 +10,12 @@ import com.friendly.app.data.FirebaseSyncManager
 import com.friendly.app.data.FriendlyRepository
 import com.friendly.app.data.NotificationHelper
 import com.friendly.app.data.PhoneContactsHelper
+import com.friendly.app.data.deleteRequest
 import com.friendly.app.model.DevicePhoneContact
 import com.friendly.app.model.FriendlyContact
 import com.friendly.app.model.FriendlyState
 import com.friendly.app.model.RequestType
+import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +60,9 @@ class FriendlyViewModel(application: Application) : AndroidViewModel(application
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private val _deletingRequestId = MutableStateFlow<String?>(null)
+    val deletingRequestId: StateFlow<String?> = _deletingRequestId.asStateFlow()
 
     private var isLocalPreviewMode = false
     private var localContacts: List<FriendlyContact> = _state.value.contacts.filter {
@@ -346,6 +351,45 @@ class FriendlyViewModel(application: Application) : AndroidViewModel(application
         return true
     }
 
+    fun deleteRequest(requestId: String) {
+        if (_deletingRequestId.value != null) return
+        val state = _state.value
+        val result = FriendlyRepository.deleteRequest(state, requestId)
+        if (result.error != null) {
+            _events.tryEmit(result.error)
+            return
+        }
+        val request = state.requests.first { it.id == requestId }
+        if (activeCloudUid() == null) {
+            if (!isLocalPreviewMode && FirebaseSyncManager.isRemoteUid(request.requestorId)) {
+                _events.tryEmit("Reconnect to delete this synced request.")
+            } else {
+                applyLocalResult(result)
+            }
+            return
+        }
+        _deletingRequestId.value = requestId
+        viewModelScope.launch {
+            try {
+                firebaseSync.deleteRequest(request)
+                    .onSuccess { _events.tryEmit("Request deleted.") }
+                    .onFailure {
+                        val code = (it as? FirebaseFunctionsException)?.code
+                        val message = when (code) {
+                            FirebaseFunctionsException.Code.FAILED_PRECONDITION ->
+                                "A transaction has already been recorded. This request cannot be deleted."
+                            FirebaseFunctionsException.Code.PERMISSION_DENIED ->
+                                "You no longer have permission to delete this request."
+                            else -> "Could not delete the request. Check your connection and try again."
+                        }
+                        _events.tryEmit(message)
+                    }
+            } finally {
+                _deletingRequestId.value = null
+            }
+        }
+    }
+
     fun createOffer(
         requestId: String,
         amount: Double,
@@ -402,11 +446,15 @@ class FriendlyViewModel(application: Application) : AndroidViewModel(application
             _events.tryEmit(result.error)
             return false
         }
+        val tx = result.state.transactions.first()
         val uid = activeCloudUid()
         if (uid == null) {
+            if (!isLocalPreviewMode && FirebaseSyncManager.isRemoteUid(tx.lenderId)) {
+                _events.tryEmit("Reconnect to record this transaction in your synced group.")
+                return false
+            }
             return applyLocalResult(result, postSystemAlertForBroadcast = true)
         }
-        val tx = result.state.transactions.first()
         val notif = result.dispatchedNotifications.first()
         viewModelScope.launch {
             firebaseSync.recordTransaction(uid, tx, notif)

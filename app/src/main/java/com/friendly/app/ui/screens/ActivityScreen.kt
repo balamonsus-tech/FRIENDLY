@@ -32,8 +32,10 @@ import com.friendly.app.model.TransactionStatus
 import com.friendly.app.ui.components.EmptyStateCard
 import com.friendly.app.ui.components.FriendlyCard
 import com.friendly.app.ui.components.InfoPair
+import com.friendly.app.ui.components.LenderContactButtons
 import com.friendly.app.ui.components.TransactionStatusBadge
 import com.friendly.app.ui.components.formatShortDate
+import com.friendly.app.ui.components.lenderPhone
 
 private enum class ActivityFilter(val label: String) {
     ALL("All"),
@@ -48,6 +50,7 @@ private enum class ActivityFilter(val label: String) {
 fun ActivityScreen(
     state: FriendlyState,
     onOpenRequest: (String) -> Unit,
+    onExternalLaunchError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var filter by remember { mutableStateOf(ActivityFilter.ALL) }
@@ -121,7 +124,9 @@ fun ActivityScreen(
                     }
                     items(visibleTxs, key = { it.id }) { tx ->
                         val isLender = tx.lenderId == state.currentUserId
-                        val isRequestor = state.requests.firstOrNull { it.id == tx.requestId }?.requestorId == state.currentUserId
+                        val isRequestor = state.requests.any {
+                            it.id == tx.requestId && it.groupId == tx.groupId && it.requestorId == state.currentUserId
+                        }
                         FriendlyCard(onClick = { onOpenRequest(tx.requestId) }) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
@@ -152,6 +157,18 @@ fun ActivityScreen(
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     InfoPair("Given", formatShortDate(tx.dateGivenMillis), Modifier.weight(1f))
                                     InfoPair("Return Due", formatShortDate(tx.expectedReturnDateMillis), Modifier.weight(1f))
+                                }
+                                if (isRequestor) {
+                                    val offerPhone = state.offers.firstOrNull {
+                                        it.id == tx.offerId && it.requestId == tx.requestId &&
+                                            it.groupId == tx.groupId && it.lenderId == tx.lenderId
+                                    }?.lenderPhone.orEmpty()
+                                    Spacer(Modifier.height(8.dp))
+                                    LenderContactButtons(
+                                        state.lenderPhone(tx.groupId, tx.lenderId, offerPhone),
+                                        tx.lenderName,
+                                        onExternalLaunchError
+                                    )
                                 }
                             }
                         }

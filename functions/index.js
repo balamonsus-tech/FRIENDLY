@@ -1,8 +1,14 @@
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { logger } = require("firebase-functions");
 const admin = require("firebase-admin");
+const { onCall } = require("firebase-functions/v2/https");
+const { createDeleteMoneyRequest } = require("./deleteMoneyRequest");
 
 admin.initializeApp();
+
+exports.deleteMoneyRequest = onCall((request) =>
+  createDeleteMoneyRequest(admin.firestore())(request)
+);
 
 /**
  * Dispatches real FCM push notifications across separate phones whenever a

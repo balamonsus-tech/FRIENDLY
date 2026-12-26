@@ -20,6 +20,7 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.firestore
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -253,7 +254,10 @@ class FirebaseSyncManager(
 
     private fun publishGroupCollections() {
         val allRequests = requestsByGroup.values.flatten().sortedByDescending { it.createdAtMillis }
-        val allOffers = offersByGroup.values.flatten().sortedByDescending { it.createdAtMillis }
+        val requestKeys = allRequests.map { it.groupId to it.id }.toSet()
+        val allOffers = offersByGroup.values.flatten()
+            .filter { (it.groupId to it.requestId) in requestKeys }
+            .sortedByDescending { it.createdAtMillis }
         val allTxs = transactionsByGroup.values.flatten().sortedByDescending { it.createdAtMillis }
         _snapshot.update {
             it.copy(
@@ -451,9 +455,10 @@ class FirebaseSyncManager(
         notification: AppNotification
     ): Result<Unit> = runCatching {
         val batch = db.batch()
+        val group = db.collection(COL_GROUPS).document(tx.groupId)
+        batch.update(group.collection(COL_REQUESTS).document(tx.requestId), "recordedTransactionId", tx.id)
         batch.set(
-            db.collection(COL_GROUPS).document(tx.groupId)
-                .collection(COL_TRANSACTIONS).document(tx.id),
+            group.collection(COL_TRANSACTIONS).document(tx.id),
             tx.toFirestoreMap()
         )
         if (isRemoteUid(notification.recipientId)) {
@@ -464,6 +469,12 @@ class FirebaseSyncManager(
             )
         }
         batch.commit().await()
+    }
+
+    suspend fun deleteRequest(request: MoneyRequest): Result<Unit> = runCatching {
+        FirebaseFunctions.getInstance().getHttpsCallable("deleteMoneyRequest")
+            .call(mapOf("groupId" to request.groupId, "requestId" to request.id))
+            .await()
     }
 
     suspend fun registerPaidBack(
@@ -686,7 +697,8 @@ class FirebaseSyncManager(
                 type = runCatching { RequestType.valueOf(getString("type").orEmpty()) }
                     .getOrDefault(RequestType.ORDINARY),
                 note = getString("note").orEmpty(),
-                createdAtMillis = getLong("createdAtMillis") ?: 0L
+                createdAtMillis = getLong("createdAtMillis") ?: 0L,
+                hasRecordedTransaction = !getString("recordedTransactionId").isNullOrBlank()
             )
         }
 
